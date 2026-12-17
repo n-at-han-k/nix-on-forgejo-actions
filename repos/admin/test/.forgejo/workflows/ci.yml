@@ -18,11 +18,18 @@ jobs:
           endpoint: ${{ env.ATTIC_URL }}
           cache: ${{ env.ATTIC_CACHE }}
           token: ${{ secrets.ATTIC_TOKEN }}
+          push: "false"
 
-      - name: Build package
+      - name: Check Actions cache endpoint
         run: |
-          nix build -L .#default --print-out-paths | tee result-path
-          cat "$(cat result-path)/message.txt"
+          test -n "${ACTIONS_CACHE_URL:-}"
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$ACTIONS_CACHE_URL")
+          echo "$ACTIONS_CACHE_URL -> HTTP $code"
+          test "$code" != "000"
+
+      - name: Build with nix-fast-build
+        run: |
+          nix-fast-build --no-nom --skip-cached --attic-cache "$ATTIC_CACHE" --push-build-closure
 
   cached:
     needs: build
@@ -38,5 +45,36 @@ jobs:
             echo "error: expected package to be substituted from Attic"
             exit 1
           }
-          test "$(cat "$(cat result-path)/message.txt")" = "Hello from the NixOS runner!"
+          test "$(cat "$(cat result-path)/message.txt")" = "Hello from the NixOS runner! (v2)"
           echo "Attic cache hit verified!"
+
+  wrapper:
+    runs-on: nixos
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Enable Attic cache (post hook uploads new paths)
+        uses: actions/attic-cache@main
+        with:
+          endpoint: ${{ env.ATTIC_URL }}
+          cache: ${{ env.ATTIC_CACHE }}
+          token: ${{ secrets.ATTIC_TOKEN }}
+
+      - name: Build wrapper-demo
+        run: |
+          out=$(nix build -L .#wrapper-demo --print-out-paths)
+          cat "$out/message.txt"
+
+  wrapper-cached:
+    needs: wrapper
+    runs-on: nixos
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Build wrapper-demo (should be substituted from Attic)
+        run: |
+          nix build -L .#wrapper-demo --print-out-paths > result-path 2> build.log
+          cat build.log
+          grep -q "http://attic:8080/${ATTIC_CACHE}" build.log
+          test "$(cat "$(cat result-path)/message.txt")" = "Pushed by the wrapper post hook!"
+          echo "Wrapper post-hook cache hit verified!"

@@ -12,9 +12,11 @@ steps:
       endpoint: http://attic:8080
       cache: ci
       token: ${{ secrets.ATTIC_TOKEN }}
+      # push: "false"  # disable post-hook upload when using nix-fast-build --attic-cache
   # ... build steps ...
 ```
 
-The `pre` hook logs in, creates/configures the cache, and enables it in Nix.
-The `post` hook finds valid `/nix/store` paths from the job and pushes them to
-Attic with retries. It runs even if a build step fails.
+The `pre` hook logs in, creates/configures the cache, enables it in Nix, and
+snapshots the initial `/nix/store` contents. The `post` hook finds valid store
+paths created after the snapshot and pushes them to Attic with retries. It runs
+even if a build step fails.

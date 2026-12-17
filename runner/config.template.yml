@@ -97,7 +97,7 @@ cache:
   # - the cache proxy securely communicates with the cache server using
   #   a shared secret
   #
-  enabled: false
+  enabled: true
   #
   #######################################################################
   #
@@ -178,12 +178,12 @@ cache:
   # In that case you can specify which IP or hostname to use to reach the
   # internal cache server created by the Forgejo runner.
   #
-  host: ""
+  host: "runner"
   #
   # The port bound by the internal cache proxy.
   # 0 means to use a random available port.
   #
-  proxy_port: 0
+  proxy_port: 42000
   #
   # Overrides the ACTIONS_CACHE_URL variable passed to workflow
   # containers. The URL should generally not end with "/". This should only

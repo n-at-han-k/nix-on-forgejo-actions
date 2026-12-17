@@ -3,9 +3,13 @@
 
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
+    nix-fast-build = {
+      url = "github:Mic92/nix-fast-build";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, nix-fast-build }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
 
@@ -13,11 +17,14 @@
       # `nix build --impure .#nixos` when setting this.
       atticPublicKey = builtins.getEnv "ATTIC_PUBLIC_KEY";
 
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
-      packages = forAllSystems (pkgs:
+      nixosModules.forgejo-runner = import ./nixos/forgejo-runner.nix;
+
+      packages = forAllSystems (system:
         let
+          pkgs = nixpkgs.legacyPackages.${system};
           inherit (pkgs)
             runCommandLocal
             buildEnv
@@ -25,8 +32,9 @@
             cacert
             ;
 
-          # Same lean Nix profile approach as the article: only the CLI
-          # binaries jobs need, not the whole nix package closure.
+          nixFastBuild = nix-fast-build.packages.${system}.default;
+
+          # Lean Nix profile: only the CLI binaries jobs need.
           nixProfile = runCommandLocal "nix-profile" { } ''
             mkdir -p $out/bin
             ln -s ${pkgs.nix}/bin/nix $out/bin/nix
@@ -49,13 +57,16 @@
             name = "root-env";
             paths = [
               nixProfile
+              nixFastBuild
               pkgs.bashInteractive
+              pkgs.busybox
               pkgs.coreutils
               pkgs.diffutils
               pkgs.git
               pkgs.git-lfs
               pkgs.curl
               pkgs.cacert
+              pkgs.cachix
               pkgs.gnutar
               pkgs.gzip
               pkgs.bzip2
@@ -72,7 +83,10 @@
               pkgs.just
               pkgs.jq
               pkgs.cpio
-              pkgs.nodejs
+              pkgs.sqlite
+              pkgs.sudo
+              pkgs.forgejo-cli
+              pkgs.nodejs_24
               pkgs.skopeo
               pkgs.attic-client
               asRunner
@@ -85,9 +99,6 @@
             ];
           };
 
-          # Nix configuration baked into the image. The Attic cache is
-          # configured as a substituter alongside cache.nixos.org; its public
-          # key is injected when bin/start builds the image.
           nixConf = writeTextDir "etc/nix/nix.conf" ''
             build-users-group =
             experimental-features = nix-command flakes
@@ -101,49 +112,67 @@
             connect-timeout = 5
           '';
 
-          sslCerts = runCommandLocal "ssl-certs" { } ''
-            mkdir -p $out/etc/ssl/certs
-            ln -s ${cacert}/etc/ssl/certs/ca-bundle.crt $out/etc/ssl/certs/ca-certificates.crt
-          '';
-
           rootDirs = runCommandLocal "root-dirs" { } ''
-            mkdir -p $out/tmp
-            mkdir -p $out/var/tmp
-            mkdir -p $out/root
-            mkdir -p $out/nix/var/nix
-            mkdir -p $out/etc
-            mkdir -p $out/usr/bin
-            mkdir -p $out/home/runner
+            mkdir -p $out/tmp $out/var/tmp $out/root $out/nix/var/nix $out/etc
+            mkdir -p $out/usr/bin $out/home/runner $out/home/runneradmin
+            mkdir -p $out/etc/pam.d $out/etc/containers
             ln -s ${pkgs.coreutils}/bin/env $out/usr/bin/env
 
-            echo "root:x:0:0:root:/root:/bin/bash" > $out/etc/passwd
-            echo "runner:x:1000:1000:runner:/home/runner:/bin/bash" >> $out/etc/passwd
-            echo "root:x:0:" > $out/etc/group
-            echo "runner:x:1000:" >> $out/etc/group
+            cat > $out/etc/passwd <<'EOF'
+            root:x:0:0:root:/root:/bin/bash
+            runner:x:1000:1000:runner:/home/runner:/bin/bash
+            runneradmin:x:1001:1001:runneradmin:/home/runneradmin:/bin/bash
+            EOF
+            cat > $out/etc/group <<'EOF'
+            root:x:0:
+            runner:x:1000:
+            runneradmin:x:1001:
+            EOF
+
+            printf 'runner ALL=(ALL) NOPASSWD: ALL\nrunneradmin ALL=(ALL) NOPASSWD: ALL\n' \
+              > $out/etc/sudoers
+            chmod 0440 $out/etc/sudoers
+            printf 'auth sufficient pam_rootok.so\nauth required pam_deny.so\naccount required pam_permit.so\nsession required pam_permit.so\n' \
+              > $out/etc/pam.d/sudo
+
+            cat > $out/etc/gitconfig <<'EOF'
+            [filter "lfs"]
+            	clean = git-lfs clean -- %f
+            	smudge = git-lfs smudge -- %f
+            	process = git-lfs filter-process
+            	required = true
+            EOF
+
+            cat > $out/etc/containers/policy.json <<'EOF'
+            {
+              "default": [{"type": "insecureAcceptAnything"}]
+            }
+            EOF
           '';
-          nixosImage = pkgs.dockerTools.buildImage {
+        in
+        {
+          nixos = pkgs.dockerTools.buildLayeredImageWithNixDb {
             name = "nixos";
             tag = "latest";
 
-            copyToRoot = [
+            contents = [
               rootEnv
               nixConf
-              sslCerts
               rootDirs
             ];
 
             extraCommands = ''
-              mkdir -p tmp home/runner
-              chmod 1777 tmp
-              chmod 0777 home/runner
+              mkdir -p tmp var/tmp home/runner home/runneradmin
+              chmod 1777 tmp var/tmp
+              chmod 0777 home/runner home/runneradmin
             '';
 
             config = {
               Cmd = [ "/bin/bash" ];
               Env = [
                 "PATH=/bin"
-                "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
-                "NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+                "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
+                "NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
                 "NIX_PATH=nixpkgs=channel:nixpkgs-unstable"
                 "HOME=/root"
                 "ATTIC_URL=http://attic:8080"
@@ -152,14 +181,13 @@
               WorkingDir = "/root";
             };
           };
-        in
-        {
-          nixos = nixosImage;
-          default = nixosImage;
+
+          default = self.packages.${system}.nixos;
 
           # Host-side tools used by bin/start.
           attic-client = pkgs.attic-client;
           skopeo = pkgs.skopeo;
+          nix-fast-build = nixFastBuild;
         });
     };
 }
