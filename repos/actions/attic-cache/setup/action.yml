@@ -1,0 +1,34 @@
+name: Setup Attic cache
+description: Log in to Attic, create/configure the cache, and enable it in Nix.
+
+inputs:
+  endpoint:
+    description: Attic server URL (without a trailing cache name).
+    required: true
+  cache:
+    description: Attic cache name.
+    required: true
+  token:
+    description: Attic access token with pull, push, create and configure permissions.
+    required: true
+  priority:
+    description: Nix binary cache priority (lower is preferred).
+    required: false
+    default: "30"
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to Attic
+      shell: bash
+      run: attic login --set-default attic "${{ inputs.endpoint }}" "${{ inputs.token }}"
+
+    - name: Create and configure Attic cache
+      shell: bash
+      run: |
+        attic cache create "${{ inputs.cache }}" --public 2>/dev/null || true
+        attic cache configure "${{ inputs.cache }}" --priority "${{ inputs.priority }}" --public >/dev/null 2>&1 || true
+
+    - name: Use Attic cache
+      shell: bash
+      run: attic use "${{ inputs.cache }}"

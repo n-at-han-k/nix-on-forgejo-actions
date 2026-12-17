@@ -1,0 +1,24 @@
+name: Push to Attic cache
+description: Push all valid Nix store paths created in the job to an Attic cache.
+
+inputs:
+  cache:
+    description: Attic cache name (already configured by the setup action/steps).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Push Nix store paths to Attic
+      shell: bash
+      run: |
+        valid_paths=$(find /nix/store -mindepth 1 -maxdepth 1 -name '*-*' -not -name '.*' | \
+          head -1000 | \
+          xargs -I {} -P "$(nproc)" sh -c 'nix path-info "$1" >/dev/null 2>&1 && echo "$1"; exit 0' _ {} | \
+          tr '\n' ' ')
+
+        if [ -n "$valid_paths" ]; then
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            attic push "${{ inputs.cache }}" $valid_paths && break || [ "$i" -eq 10 ] || sleep 5
+          done
+        fi

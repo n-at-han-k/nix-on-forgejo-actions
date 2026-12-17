@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+mkdir -p forgejo runner-data attic-data .build
+
+test -s attic-data/attic.env || \
+  printf 'ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64=%s\n' \
+    "$(openssl rand -base64 64 | tr -d '\n')" > attic-data/attic.env
+
+docker compose up -d forgejo attic
+until curl -sf http://localhost:3001/api/v1/version >/dev/null; do sleep 1; done
+until curl -sf http://localhost:8080/ >/dev/null; do sleep 1; done
+
+docker compose exec -T -u git forgejo forgejo admin user create \
+  --username root --password password --email root@example.com \
+  --admin --must-change-password=false 2>/dev/null || true
+
+TOKEN="$(docker compose exec -T attic /bin/atticadm -f /attic/server.toml make-token \
+  --sub forgejo-ci --validity 10y \
+  --pull ci --push ci --create-cache ci \
+  --configure-cache ci --configure-cache-retention ci)"
+
+nix build --out-link .build/attic .#attic-client
+nix build --out-link .build/skopeo .#skopeo
+
+export HOME="$PWD/attic-data/home"
+mkdir -p "$HOME"
+.build/attic/bin/attic login attic http://localhost:8080 "$TOKEN"
+.build/attic/bin/attic cache create ci --public 2>/dev/null || true
+.build/attic/bin/attic cache configure ci --public --priority 30 >/dev/null
+PUBKEY="$(.build/attic/bin/attic cache info ci 2>&1 | sed -n 's/^ *Public Key: *//p')"
+
+ATTIC_PUBLIC_KEY="$PUBKEY" nix build --impure --out-link .build/nixos.tar.gz .#nixos
+
+for tag in latest unstable \
+  "$(date -u -d "@$(nix eval --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked.lastModified')" +%Y%m%d)"; do
+  .build/skopeo/bin/skopeo copy --insecure-policy \
+    --dest-creds root:password --dest-tls-verify=false \
+    docker-archive:.build/nixos.tar.gz \
+    docker://localhost:3001/root/nixos-runner:"$tag" >/dev/null
+done
+.build/skopeo/bin/skopeo copy --insecure-policy \
+  docker-archive:.build/nixos.tar.gz \
+  docker-daemon:localhost:3001/root/nixos-runner:latest >/dev/null
+
+test -s runner-data/secret || openssl rand -hex 20 > runner-data/secret
+SECRET="$(cat runner-data/secret)"
+UUID="$(docker compose exec -T -u git forgejo forgejo forgejo-cli actions register \
+  --name local-runner --secret "$SECRET")"
+sed -e "s|__RUNNER_UUID__|$UUID|" -e "s|__RUNNER_TOKEN__|$SECRET|" \
+  runner/config.template.yml > runner-data/config.yml
+docker compose up -d --force-recreate runner
+
+for org in actions admin; do
+  curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
+    http://localhost:3001/api/v1/orgs -d "{\"username\":\"$org\"}" >/dev/null || true
+done
+
+for repo in actions/attic-cache admin/test; do
+  org="${repo%%/*}"
+  name="${repo##*/}"
+  curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
+    "http://localhost:3001/api/v1/orgs/$org/repos" \
+    -d "{\"name\":\"$name\",\"default_branch\":\"main\",\"auto_init\":false}" >/dev/null || true
+done
+
+curl -sf -u root:password -H 'Content-Type: application/json' -X PUT \
+  http://localhost:3001/api/v1/repos/admin/test/actions/secrets/ATTIC_TOKEN \
+  -d "{\"data\":\"$TOKEN\"}" >/dev/null
+
+for repo in actions/attic-cache admin/test; do
+  git -C "repos/$repo" init -b main >/dev/null 2>&1 || true
+  git -C "repos/$repo" config user.name "Test User"
+  git -C "repos/$repo" config user.email "test@example.com"
+  git -C "repos/$repo" add -A
+  git -C "repos/$repo" commit -m "Initial commit" >/dev/null 2>&1 || true
+  git -C "repos/$repo" remote add origin "http://root:password@localhost:3001/$repo.git" 2>/dev/null || \
+    git -C "repos/$repo" remote set-url origin "http://root:password@localhost:3001/$repo.git"
+  git -C "repos/$repo" push -u origin main
+done

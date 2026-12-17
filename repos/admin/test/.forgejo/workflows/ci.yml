@@ -1,0 +1,48 @@
+name: NixOS CI with Attic cache
+
+on: [push, workflow_dispatch]
+
+env:
+  ATTIC_URL: http://attic:8080
+  ATTIC_CACHE: ci
+
+jobs:
+  build:
+    runs-on: nixos
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Setup Attic cache
+        uses: actions/attic-cache/setup@main
+        with:
+          endpoint: ${{ env.ATTIC_URL }}
+          cache: ${{ env.ATTIC_CACHE }}
+          token: ${{ secrets.ATTIC_TOKEN }}
+
+      - name: Build package
+        run: |
+          nix build -L .#default --print-out-paths | tee result-path
+          cat "$(cat result-path)/message.txt"
+
+      - name: Push to Attic
+        if: always()
+        uses: actions/attic-cache/push@main
+        with:
+          cache: ${{ env.ATTIC_CACHE }}
+
+  cached:
+    needs: build
+    runs-on: nixos
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Build package (should be substituted from Attic)
+        run: |
+          nix build -L .#default --print-out-paths > result-path 2> build.log
+          cat build.log
+          grep -q "http://attic:8080/${ATTIC_CACHE}" build.log || {
+            echo "error: expected package to be substituted from Attic"
+            exit 1
+          }
+          test "$(cat "$(cat result-path)/message.txt")" = "Hello from the NixOS runner!"
+          echo "Attic cache hit verified!"

@@ -1,0 +1,6 @@
+refs
+/forgejo/
+/runner-data/
+/attic-data/
+/.build/
+/repos/*/*/.git/
