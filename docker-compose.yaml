@@ -12,7 +12,7 @@ services:
       - FORGEJO__security__INSTALL_LOCK=true
       - FORGEJO__service__DISABLE_REGISTRATION=true
       - FORGEJO__actions__ENABLED=true
-      - FORGEJO__actions__DEFAULT_ACTIONS_URL=http://forgejo.localhost:3001
+      - FORGEJO__actions__DEFAULT_ACTIONS_URL=http://forgejo:3001
     restart: always
     networks:
       forgejo:

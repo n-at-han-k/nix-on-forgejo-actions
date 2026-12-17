@@ -52,30 +52,28 @@ sed -e "s|__RUNNER_UUID__|$UUID|" -e "s|__RUNNER_TOKEN__|$SECRET|" \
   runner/config.template.yml > runner-data/config.yml
 docker compose up -d --force-recreate runner
 
-for org in actions admin; do
-  curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
-    http://localhost:3001/api/v1/orgs -d "{\"username\":\"$org\"}" >/dev/null || true
-done
-
-for repo in actions/attic-cache admin/test; do
-  org="${repo%%/*}"
-  name="${repo##*/}"
-  curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
-    "http://localhost:3001/api/v1/orgs/$org/repos" \
-    -d "{\"name\":\"$name\",\"default_branch\":\"main\",\"auto_init\":false}" >/dev/null || true
-done
+curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
+  http://localhost:3001/api/v1/orgs -d '{"username":"actions"}' >/dev/null || true
+curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
+  http://localhost:3001/api/v1/orgs/actions/repos \
+  -d '{"name":"attic-cache","default_branch":"main","auto_init":false}' >/dev/null || true
+curl -sf -u root:password -H 'Content-Type: application/json' -X POST \
+  http://localhost:3001/api/v1/user/repos \
+  -d '{"name":"test","default_branch":"main","auto_init":false}' >/dev/null || true
 
 curl -sf -u root:password -H 'Content-Type: application/json' -X PUT \
-  http://localhost:3001/api/v1/repos/admin/test/actions/secrets/ATTIC_TOKEN \
+  http://localhost:3001/api/v1/repos/root/test/actions/secrets/ATTIC_TOKEN \
   -d "{\"data\":\"$TOKEN\"}" >/dev/null
 
-for repo in actions/attic-cache admin/test; do
-  git -C "repos/$repo" init -b main >/dev/null 2>&1 || true
-  git -C "repos/$repo" config user.name "Test User"
-  git -C "repos/$repo" config user.email "test@example.com"
-  git -C "repos/$repo" add -A
-  git -C "repos/$repo" commit -m "Initial commit" >/dev/null 2>&1 || true
-  git -C "repos/$repo" remote add origin "http://root:password@localhost:3001/$repo.git" 2>/dev/null || \
-    git -C "repos/$repo" remote set-url origin "http://root:password@localhost:3001/$repo.git"
-  git -C "repos/$repo" push -u origin main
+for pair in "actions/attic-cache actions/attic-cache" "admin/test root/test"; do
+  set -- $pair
+  dir="repos/$1" remote="$2"
+  git -C "$dir" init -b main >/dev/null 2>&1 || true
+  git -C "$dir" config user.name "Test User"
+  git -C "$dir" config user.email "test@example.com"
+  git -C "$dir" add -A
+  git -C "$dir" commit -m "Initial commit" >/dev/null 2>&1 || true
+  git -C "$dir" remote add origin "http://root:password@localhost:3001/$remote.git" 2>/dev/null || \
+    git -C "$dir" remote set-url origin "http://root:password@localhost:3001/$remote.git"
+  git -C "$dir" push -u origin main
 done

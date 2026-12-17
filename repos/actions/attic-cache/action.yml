@@ -1,0 +1,23 @@
+name: Attic cache wrapper
+description: Enable an Attic binary cache before the job and push built Nix store paths when the job finishes.
+
+inputs:
+  endpoint:
+    description: Attic server URL (without cache name).
+    required: true
+  cache:
+    description: Attic cache name.
+    required: true
+  token:
+    description: Attic access token with pull, push, create and configure permissions.
+    required: true
+  priority:
+    description: Nix binary cache priority (lower is preferred).
+    required: false
+    default: "30"
+
+runs:
+  using: node20
+  pre: pre.js
+  main: main.js
+  post: post.js

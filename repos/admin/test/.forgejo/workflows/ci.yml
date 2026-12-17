@@ -12,8 +12,8 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v7
 
-      - name: Setup Attic cache
-        uses: actions/attic-cache/setup@main
+      - name: Enable Attic cache
+        uses: actions/attic-cache@main
         with:
           endpoint: ${{ env.ATTIC_URL }}
           cache: ${{ env.ATTIC_CACHE }}
@@ -23,12 +23,6 @@ jobs:
         run: |
           nix build -L .#default --print-out-paths | tee result-path
           cat "$(cat result-path)/message.txt"
-
-      - name: Push to Attic
-        if: always()
-        uses: actions/attic-cache/push@main
-        with:
-          cache: ${{ env.ATTIC_CACHE }}
 
   cached:
     needs: build

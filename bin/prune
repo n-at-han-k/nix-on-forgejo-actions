@@ -1,50 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# Tear down the Forgejo + Forgejo Actions + Attic stack and delete all
-# generated state so ./bin/start can provision a fresh environment.
+docker compose -f docker-compose.yaml down --remove-orphans
+docker ps -aq --filter 'name=FORGEJO-ACTIONS-TASK-' | xargs -r docker rm -f >/dev/null
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
-
-echo "==> Stopping and removing containers..."
-docker compose -f "$ROOT/docker-compose.yaml" down --remove-orphans
-
-# Clean up any leftover job containers from interrupted workflow runs.
-leftover="$(docker ps -aq --filter 'name=FORGEJO-ACTIONS-TASK-' || true)"
-if [ -n "$leftover" ]; then
-  echo "==> Removing leftover Actions job containers..."
-  # shellcheck disable=SC2086
-  docker rm -f $leftover >/dev/null
-fi
-
-echo "==> Deleting generated data (forgejo/, runner-data/, attic-data/, .build/, repos/*/*/.git/)..."
 for dir in forgejo runner-data attic-data .build; do
-  path="$ROOT/$dir"
-  [ -e "$path" ] || continue
-  if rm -rf "$path" 2>/dev/null; then
-    echo "    removed $dir/"
-  else
-    # Some container-created files are root-owned; remove them via a throwaway
-    # container using the already-pulled Forgejo image.
-    echo "    removing files in $dir/ via container..."
-    docker run --rm -v "$ROOT:/w" --entrypoint sh \
-      codeberg.org/forgejo/forgejo:17 -c "rm -rf '/w/$dir'"
-  fi
+  [ -e "$dir" ] || continue
+  rm -rf "$dir" 2>/dev/null || docker run --rm -v "$PWD:/w" --entrypoint sh \
+    codeberg.org/forgejo/forgejo:17 -c "rm -rf '/w/$dir'"
 done
-for gitdir in "$ROOT"/repos/*/*/.git; do
+
+for gitdir in repos/*/*/.git; do
   [ -d "$gitdir" ] || continue
   rm -rf "$gitdir"
-  echo "    removed ${gitdir#"$ROOT"/}"
 done
 
-echo "==> Removing local NixOS runner image..."
-images="$(docker images 'localhost:3001/root/nixos-runner' -q || true)"
-if [ -n "$images" ]; then
-  # shellcheck disable=SC2086
-  docker image rm -f $images >/dev/null 2>&1 || true
-  echo "    removed localhost:3001/root/nixos-runner"
-fi
-
-echo
-echo "Done. Run ./bin/start to bring up a fresh instance."
+docker images 'localhost:3001/root/nixos-runner' -q | xargs -r docker image rm -f >/dev/null 2>&1 || true
